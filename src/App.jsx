@@ -458,57 +458,7 @@ function BreathingScreen({ breathing, onFinish }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // SPIN DIAL weight input
 // ═══════════════════════════════════════════════════════════════════════════════
-function WeightDial({ value, onChange, placeholder="0" }) {
-  const [dragging, setDragging] = useState(false);
-  const [startY,   setStartY]   = useState(0);
-  const [startVal, setStartVal] = useState(0);
-  const ref = useRef(null);
-
-  const numVal = parseFloat(value)||0;
-
-  const handleStart = (clientY) => {
-    setDragging(true); setStartY(clientY); setStartVal(numVal);
-  };
-  const handleMove = useCallback((clientY)=>{
-    if(!dragging) return;
-    const delta = (startY-clientY)/3; // pixels per lb
-    const newVal = Math.max(0,Math.round((startVal+delta)*2)/2); // 0.5 increments
-    onChange(String(newVal));
-  },[dragging,startY,startVal]);
-  const handleEnd = ()=>setDragging(false);
-
-  useEffect(()=>{
-    if(!dragging) return;
-    const mm=(e)=>handleMove(e.touches?e.touches[0].clientY:e.clientY);
-    const mu=()=>handleEnd();
-    window.addEventListener("mousemove",mm);
-    window.addEventListener("mouseup",mu);
-    window.addEventListener("touchmove",mm,{passive:false});
-    window.addEventListener("touchend",mu);
-    return()=>{ window.removeEventListener("mousemove",mm); window.removeEventListener("mouseup",mu); window.removeEventListener("touchmove",mm); window.removeEventListener("touchend",mu); };
-  },[dragging,handleMove]);
-
-  return (
-    <div style={{position:"relative",userSelect:"none"}}>
-      <input
-        type="number" value={value} placeholder={placeholder} readOnly
-        style={{width:"100%",background:C.surface,border:`1px solid ${dragging?C.accent:C.border}`,borderRadius:8,padding:"8px",color:dragging?C.accent:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,cursor:"ns-resize",boxSizing:"border-box",transition:"border-color 0.15s,color 0.15s"}}
-        onChange={e=>onChange(e.target.value)}
-      />
-      {/* Drag zone overlay */}
-      <div
-        ref={ref}
-        onMouseDown={e=>handleStart(e.clientY)}
-        onTouchStart={e=>handleStart(e.touches[0].clientY)}
-        style={{position:"absolute",inset:0,cursor:"ns-resize",borderRadius:8}}
-      />
-      <div style={{position:"absolute",right:6,top:"50%",transform:"translateY(-50%)",display:"flex",flexDirection:"column",gap:1,pointerEvents:"none"}}>
-        <div style={{width:0,height:0,borderLeft:"4px solid transparent",borderRight:"4px solid transparent",borderBottom:`5px solid ${C.textDim}`}}/>
-        <div style={{width:0,height:0,borderLeft:"4px solid transparent",borderRight:"4px solid transparent",borderTop:`5px solid ${C.textDim}`}}/>
-      </div>
-    </div>
-  );
-}
+// WeightDial removed — using plain number inputs
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ACTIVE WORKOUT
@@ -795,7 +745,9 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
                 {setData[ex.id]?.map((set,si)=>(
                   <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,alignItems:"center",padding:"6px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
                     <div style={{fontSize:14,fontFamily:F.display,color:set.done?C.accentBlue:C.textMuted}}>{si+1}</div>
-                    <WeightDial value={set.weight} onChange={v=>updateSet(ex.id,si,"weight",v)} placeholder={repsArr[si]||"0"} />
+                    <input type="number" inputMode="decimal" placeholder={ex.startWeight||"0"} value={set.weight}
+                      onChange={e=>updateSet(ex.id,si,"weight",e.target.value)}
+                      style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
                     <input type="number" placeholder={repsArr[si]||"0"} value={set.reps}
                       onChange={e=>updateSet(ex.id,si,"reps",e.target.value)}
                       style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
