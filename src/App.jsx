@@ -64,6 +64,19 @@ const saveUserDoc = async (uid,data) => {
 const loadUserDoc = async uid => {
   try { const s=await getDoc(doc(db,"users",uid)); return s.exists()?s.data():null; } catch{ return null; }
 };
+const saveCheckin = async (uid, dateKey, data) => {
+  try {
+    // Save as its own doc: checkIns/{uid}_{date}
+    const docId = `${uid}_${dateKey}`;
+    await setDoc(doc(db,"checkIns",docId), {
+      userId: uid,
+      date: dateKey,
+      ...data,
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+  } catch(e){ console.warn("saveCheckin:", e); }
+};
+
 const saveWeightEntry = async (uid,entry) => {
   try {
     // Upsert by date — one doc per day per user
@@ -516,7 +529,7 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
 
   const [phase,       setPhase]       = useState("warmup"); // warmup|workout|cooldown|done
   const [setData,     setSetData]     = useState(initSetData);
-  const [currentExIdx,setCurEx]       = useState(()=>{ const s=ll(KEYS.ACTIVE_WORKOUT); return (s&&s.workoutId===workout.id)?s.currentExIdx||0:0; });
+  const [currentBlockIdx,setCurBlock]  = useState(()=>{ const s=ll(KEYS.ACTIVE_WORKOUT); return (s&&s.workoutId===workout.id)?s.currentBlockIdx||0:0; });
   const [notes,       setNotes]       = useState("");
   const [rating,      setRating]      = useState(0);
   const [startTime]                   = useState(()=>{ const s=ll(KEYS.ACTIVE_WORKOUT); return (s&&s.workoutId===workout.id&&s.startTime)?s.startTime:Date.now(); });
@@ -541,7 +554,7 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
   },[workout?.id]);
 
   // Persist on change
-  useEffect(()=>{ ls(KEYS.ACTIVE_WORKOUT,{workoutId:workout.id,setData,currentExIdx,startTime}); },[setData,currentExIdx]);
+  useEffect(()=>{ ls(KEYS.ACTIVE_WORKOUT,{workoutId:workout.id,setData,currentBlockIdx,startTime}); },[setData,currentBlockIdx]);
 
   // Timer
   useEffect(()=>{ const t=setInterval(()=>setElapsed(Math.floor((Date.now()-startTime)/1000)),1000); return()=>clearInterval(t); },[startTime]);
@@ -601,12 +614,25 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
         {/* Quick exercise list */}
         <div style={{marginBottom:24}}>
           <div style={{fontSize:11,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:10}}>WHAT YOU'RE WORKING ON</div>
-          {workout.exercises.map((ex,i)=>(
-            <div key={ex.id||i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div style={{fontSize:16,fontFamily:F.display}}>{ex.name}</div>
-              <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} × {ex.reps}</div>
-            </div>
-          ))}
+          {(()=>{
+            const groups=[]; let curBlock=null;
+            workout.exercises.forEach((ex,i)=>{
+              const bn=ex.blockName||"Block";
+              if(bn!==curBlock){ groups.push({label:bn,items:[]}); curBlock=bn; }
+              groups[groups.length-1].items.push({ex,i});
+            });
+            return groups.map((g,gi)=>(
+              <div key={gi}>
+                <div style={{fontSize:10,fontFamily:F.body,color:C.accent,fontWeight:700,letterSpacing:"0.12em",padding:"10px 0 4px",borderBottom:`1px solid ${C.border}`}}>{g.label.toUpperCase()}</div>
+                {g.items.map(({ex})=>(
+                  <div key={ex.id||ex.name} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${C.border}`,paddingLeft:8}}>
+                    <div style={{fontSize:16,fontFamily:F.display}}>{ex.name}</div>
+                    <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} × {ex.reps}</div>
+                  </div>
+                ))}
+              </div>
+            ));
+          })()}
         </div>
         <button onClick={()=>{ ls("fw_saw_summary_"+workout.id,true); setSummary(null); }}
           style={{width:"100%",padding:"16px",borderRadius:8,border:"none",background:C.accent,color:"#000",fontFamily:F.display,fontSize:20,cursor:"pointer"}}>
@@ -683,9 +709,17 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
     );
   }
 
-  // ── Main workout phase ──
-  const ex = workout.exercises[currentExIdx];
-  const repsArr = parseReps(ex.reps,ex.sets);
+  // ── Main workout phase — block-based view ──
+  // Group exercises by block
+  const exBlocks = [];
+  let curBlockName = null;
+  workout.exercises.forEach(e => {
+    const bn = e.blockName || "Block";
+    if (bn !== curBlockName) { exBlocks.push({ label: bn, exercises: [] }); curBlockName = bn; }
+    exBlocks[exBlocks.length - 1].exercises.push(e);
+  });
+  const safeBlockIdx = Math.min(currentBlockIdx, exBlocks.length - 1);
+  const activeBlock = exBlocks[safeBlockIdx];
 
   return (
     <div style={{minHeight:"100vh",background:C.bg,color:C.text,fontFamily:F.display}}>
@@ -707,66 +741,81 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
           </div>
         </div>
 
-        {/* Exercise pills */}
-        <div style={{display:"flex",gap:6,overflowX:"auto",paddingBottom:4,marginBottom:14}}>
-          {workout.exercises.map((e,i)=>{
-            const allDone=setData[e.id]?.every(s=>s.done);
+        {/* Block tabs */}
+        <div style={{display:"flex",gap:6,overflowX:"auto",paddingBottom:4,marginBottom:16}}>
+          {exBlocks.map((blk, bi) => {
+            const blockDone = blk.exercises.every(e => setData[e.id]?.every(s => s.done));
+            const isCur = bi === safeBlockIdx;
             return (
-              <button key={e.id} onClick={()=>setCurEx(i)}
-                style={{flexShrink:0,padding:"4px 12px",borderRadius:20,border:`1px solid ${i===currentExIdx?C.accent:allDone?C.accentBlue+"66":C.border}`,background:i===currentExIdx?C.accent:allDone?C.accentBlue+"22":"transparent",color:i===currentExIdx?"#000":allDone?C.accentBlue:C.textMuted,fontSize:11,fontFamily:F.body,fontWeight:700,cursor:"pointer"}}>
-                {allDone?"✓ ":""}{i+1}
+              <button key={bi} onClick={() => setCurBlock(bi)}
+                style={{flexShrink:0,padding:"6px 16px",borderRadius:20,
+                  border:`1px solid ${isCur ? C.accent : blockDone ? C.accentBlue+"66" : C.border}`,
+                  background:isCur ? C.accent : blockDone ? C.accentBlue+"22" : "transparent",
+                  color:isCur ? "#000" : blockDone ? C.accentBlue : C.textMuted,
+                  fontSize:12,fontFamily:F.display,fontWeight:700,cursor:"pointer",letterSpacing:"0.06em"}}>
+                {blockDone ? "✓ " : ""}{blk.label.toUpperCase()}
               </button>
             );
           })}
         </div>
 
-        {/* Exercise card */}
-        <div style={{background:C.card,border:`1px solid ${C.accent}`,borderRadius:12,padding:"14px",marginBottom:12}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
-            <div>
-              <div style={{fontSize:28}}>{ex.name}</div>
-              <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} sets · {ex.reps}</div>
-            </div>
-            <span style={{fontSize:10,fontFamily:F.body,fontWeight:700,background:C.accent+"20",color:C.accent,border:`1px solid ${C.accent}33`,padding:"3px 10px",borderRadius:20}}>
-              {currentExIdx+1}/{workout.exercises.length}
-            </span>
-          </div>
-          {/* Coach tags */}
-          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-            {ex.tempo&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.textMuted}}>⏱ TEMPO: {ex.tempo}</span>}
-            {ex.rpe&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.accentOrange}}>RPE {ex.rpe}</span>}
-            {ex.rest&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.textMuted}}>Rest {ex.rest}</span>}
-            {ex.startWeight&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.accentBlue}}>Start: {ex.startWeight}</span>}
-          </div>
-          {ex.notes&&<div style={{fontSize:12,fontFamily:F.body,color:C.accentBlue,marginTop:8,fontStyle:"italic"}}>💡 {ex.notes}</div>}
+        {/* Block header */}
+        <div style={{fontSize:11,fontFamily:F.body,color:C.accent,fontWeight:700,letterSpacing:"0.15em",marginBottom:12}}>
+          {activeBlock.label.toUpperCase()} · {activeBlock.exercises.length} EXERCISE{activeBlock.exercises.length>1?"S":""}
         </div>
 
-        {/* Sets table with spin dials */}
-        <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:"14px",marginBottom:12}}>
-          <div style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,marginBottom:8}}>
-            {["SET","WEIGHT (↕ drag)","REPS","✓"].map(h=><div key={h} style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700}}>{h}</div>)}
-          </div>
-          {setData[ex.id]?.map((set,si)=>(
-            <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,alignItems:"center",padding:"8px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
-              <div style={{fontSize:16,fontFamily:F.display,color:set.done?C.accentBlue:C.textMuted}}>{si+1}</div>
-              <WeightDial value={set.weight} onChange={v=>updateSet(ex.id,si,"weight",v)} placeholder={repsArr[si]||"0"} />
-              <input type="number" placeholder={repsArr[si]||"0"} value={set.reps}
-                onChange={e=>updateSet(ex.id,si,"reps",e.target.value)}
-                style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
-              <button onClick={()=>updateSet(ex.id,si,"done",!set.done)}
-                style={{width:36,height:36,borderRadius:8,border:`1px solid ${set.done?C.accent:C.border}`,background:set.done?C.accent:"transparent",color:set.done?"#000":C.textDim,fontSize:16,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>
-                ✓
-              </button>
-            </div>
-          ))}
-        </div>
+        {/* All exercises in this block */}
+        {activeBlock.exercises.map((ex, ei) => {
+          const repsArr = parseReps(ex.reps, ex.sets);
+          const exLbl = (activeBlock.label.match(/[A-Za-z]$/) ? activeBlock.label.slice(-1).toUpperCase() : "") + (ei + 1);
+          return (
+            <div key={ex.id} style={{marginBottom:16}}>
+              {/* Exercise card */}
+              <div style={{background:C.card,border:`1px solid ${C.accent}44`,borderRadius:12,padding:"14px",marginBottom:4}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
+                  <div>
+                    <div style={{fontSize:22}}>{exLbl} — {ex.name}</div>
+                    <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} sets · {ex.reps}</div>
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                  {ex.tempo&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.textMuted}}>TEMPO: {ex.tempo}</span>}
+                  {ex.rpe&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.accentOrange}}>RPE {ex.rpe}</span>}
+                  {ex.rest&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.textMuted}}>Rest {ex.rest}</span>}
+                  {ex.startWeight&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.accentBlue}}>Start: {ex.startWeight}</span>}
+                </div>
+                {ex.notes&&<div style={{fontSize:12,fontFamily:F.body,color:C.accentBlue,marginTop:6,fontStyle:"italic"}}>{ex.notes}</div>}
+              </div>
 
-        {/* Nav */}
+              {/* Sets table */}
+              <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:"12px"}}>
+                <div style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,marginBottom:6}}>
+                  {["SET","WEIGHT","REPS","✓"].map(h=><div key={h} style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700}}>{h}</div>)}
+                </div>
+                {setData[ex.id]?.map((set,si)=>(
+                  <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,alignItems:"center",padding:"6px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
+                    <div style={{fontSize:14,fontFamily:F.display,color:set.done?C.accentBlue:C.textMuted}}>{si+1}</div>
+                    <WeightDial value={set.weight} onChange={v=>updateSet(ex.id,si,"weight",v)} placeholder={repsArr[si]||"0"} />
+                    <input type="number" placeholder={repsArr[si]||"0"} value={set.reps}
+                      onChange={e=>updateSet(ex.id,si,"reps",e.target.value)}
+                      style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
+                    <button onClick={()=>updateSet(ex.id,si,"done",!set.done)}
+                      style={{width:36,height:36,borderRadius:8,border:`1px solid ${set.done?C.accent:C.border}`,background:set.done?C.accent:"transparent",color:set.done?"#000":C.textDim,fontSize:16,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>
+                      ✓
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Block nav */}
         <div style={{display:"flex",gap:10,marginBottom:10}}>
-          {currentExIdx>0&&<button onClick={()=>setCurEx(i=>i-1)} style={{flex:1,padding:"12px",borderRadius:8,border:`1px solid ${C.border}`,background:"transparent",color:C.text,fontFamily:F.display,fontSize:14,cursor:"pointer"}}>← PREV</button>}
-          {currentExIdx<workout.exercises.length-1
-            ?<button onClick={()=>setCurEx(i=>i+1)} style={{flex:1,padding:"12px",borderRadius:8,border:"none",background:C.accent,color:"#000",fontFamily:F.display,fontSize:14,cursor:"pointer"}}>NEXT →</button>
-            :<button onClick={()=>setPhase("cooldown")} style={{flex:1,padding:"12px",borderRadius:8,border:"none",background:C.accentBlue,color:"#000",fontFamily:F.display,fontSize:14,cursor:"pointer"}}>COOL DOWN 🧘</button>
+          {safeBlockIdx>0&&<button onClick={()=>setCurBlock(i=>i-1)} style={{flex:1,padding:"12px",borderRadius:8,border:`1px solid ${C.border}`,background:"transparent",color:C.text,fontFamily:F.display,fontSize:14,cursor:"pointer"}}>← {exBlocks[safeBlockIdx-1].label.toUpperCase()}</button>}
+          {safeBlockIdx<exBlocks.length-1
+            ?<button onClick={()=>setCurBlock(i=>i+1)} style={{flex:1,padding:"12px",borderRadius:8,border:"none",background:C.accent,color:"#000",fontFamily:F.display,fontSize:14,cursor:"pointer"}}>{exBlocks[safeBlockIdx+1].label.toUpperCase()} →</button>
+            :<button onClick={()=>setPhase("cooldown")} style={{flex:1,padding:"12px",borderRadius:8,border:"none",background:C.accentBlue,color:"#000",fontFamily:F.display,fontSize:14,cursor:"pointer"}}>COOL DOWN</button>
           }
         </div>
         <button onClick={onCancel} style={{width:"100%",padding:"10px",borderRadius:8,border:`1px solid ${C.border}`,background:"transparent",color:C.textMuted,fontFamily:F.display,fontSize:13,cursor:"pointer"}}>SAVE & EXIT</button>
@@ -1162,9 +1211,13 @@ function TrackTab({ workoutLogs, habits, habitDone, weightLog: weightLogProp, on
   const today=new Date().toISOString().slice(0,10);
   const todayWB=wellbeing[today]||{};
   const saveWB=(field,val)=>{
-    const u={...wellbeing,[today]:{...todayWB,[field]:val}};
+    const updated={...todayWB,[field]:val};
+    const u={...wellbeing,[today]:updated};
     setWellbeing(u); ls(KEYS.WELLBEING,u);
-    if(user) saveUserDoc(user.uid,{wellbeing:u});
+    if(user){
+      saveUserDoc(user.uid,{wellbeing:u});        // keep in user doc for overview
+      saveCheckin(user.uid, today, updated);       // also save as dedicated daily doc
+    }
   };
 
   if(selected){
@@ -1426,7 +1479,15 @@ function MeTab({ user, onSignOut, onGoalsChange, onPerfGoalsChange, weightLog: w
   const todayWB=wellbeing[today]||{};
 
   const saveProfile=async p=>{ setProfile(p); ls(KEYS.PROFILE,p); if(user) await saveUserDoc(user.uid,{profile:p}); };
-  const saveWB=(field,val)=>{ const u={...wellbeing,[today]:{...todayWB,[field]:val}}; setWellbeing(u); ls(KEYS.WELLBEING,u); if(user) saveUserDoc(user.uid,{wellbeing:u}); };
+  const saveWB=(field,val)=>{
+    const updated={...todayWB,[field]:val};
+    const u={...wellbeing,[today]:updated};
+    setWellbeing(u); ls(KEYS.WELLBEING,u);
+    if(user){
+      saveUserDoc(user.uid,{wellbeing:u});
+      saveCheckin(user.uid, today, updated);
+    }
+  };
 
   const toggleGoal=(name)=>{
     const exists=goals.find(g=>g.name===name);
@@ -1727,91 +1788,77 @@ export default function App() {
   const [habitDone,     setHabitDone]    = useState(()=>ll(KEYS.HABIT_DONE,{}));
   const [weightLog,     setWeightLog]    = useState(()=>ll(KEYS.WEIGHT_LOG,[]));
 
-  // Unsub refs for real-time listeners
-  const unsubRefs = useRef([]);
-  const cleanupListeners = () => { unsubRefs.current.forEach(u=>{ try{u();}catch{} }); unsubRefs.current=[]; };
-
   useEffect(()=>{ const u=onAuthStateChanged(auth,usr=>{setUser(usr);setAuthLoaded(true);}); return u; },[]);
 
   useEffect(()=>{
-    if(!user){ cleanupListeners(); return; }
+    if(!user) return;
 
-    // ── 1. Workout logs — real-time listener ─────────────────────────────────
-    const logsQ = query(collection(db,"workoutLogs"), where("userId","==",user.uid), orderBy("completedAt","desc"));
-    const unsubLogs = onSnapshot(logsQ, snap=>{
-      const logs = snap.docs.map(d=>({id:d.id,...d.data()}));
-      // Merge with any locally-saved logs not yet in Firestore (e.g. offline)
-      const local = ll(KEYS.LOGS,[]).filter(l=>!l.id||l.id.toString().length<20); // local-only entries have short IDs
-      const merged = [...logs,...local];
-      const deduped = [...new Map(merged.map(l=>[l.id||l.completedAt,l])).values()];
-      deduped.sort((a,b)=>{
-        const da=a.completedAt?.toDate?a.completedAt.toDate():new Date(a.completedAt||0);
-        const db2=b.completedAt?.toDate?b.completedAt.toDate():new Date(b.completedAt||0);
-        return db2-da;
-      });
-      setWorkoutLogs(deduped); ls(KEYS.LOGS,deduped);
-    }, err=>console.warn("logs listener:",err));
-    unsubRefs.current.push(unsubLogs);
-
-    // ── 2. User doc — real-time listener (profile, goals, habits, wellbeing) ─
-    const unsubUser = onSnapshot(doc(db,"users",user.uid), snap=>{
-      if(!snap.exists()) return;
-      const data = snap.data();
-      if(data.profile)   { ls(KEYS.PROFILE,data.profile); }
-      if(data.goals)     { setGoals(data.goals);     ls(KEYS.GOALS,data.goals); }
-      if(data.perfGoals) { setPerfGoals(data.perfGoals); ls(KEYS.PERF_GOALS,data.perfGoals); }
-      if(data.habits)    { setHabits(data.habits);   ls(KEYS.HABITS,data.habits); }
-      if(data.habitDone) { setHabitDone(data.habitDone); ls(KEYS.HABIT_DONE,data.habitDone); }
-      if(data.wellbeing) { ls(KEYS.WELLBEING,data.wellbeing); }
-    }, err=>console.warn("user doc listener:",err));
-    unsubRefs.current.push(unsubUser);
-
-    // ── 3. Weight log — real-time listener ───────────────────────────────────
-    const wlQ = query(collection(db,"weightLog"), where("userId","==",user.uid), orderBy("updatedAt","desc"));
-    const unsubWeight = onSnapshot(wlQ, snap=>{
-      const entries = snap.docs.map(d=>({id:d.id,...d.data()}));
-      setWeightLog(entries); ls(KEYS.WEIGHT_LOG,entries);
-    }, err=>console.warn("weight listener:",err));
-    unsubRefs.current.push(unsubWeight);
-
-    // ── 4. Client doc — real-time listener for assigned program ──────────────
-    // Watches for coach assigning/changing program without needing app restart
-    const watchClientDoc = async () => {
+    // ── Load all data once on login ──────────────────────────────────────────
+    const loadAllData = async () => {
       try {
-        let clientId = null;
-        // Find client doc by userId
-        let snap = await getDocs(query(collection(db,"clients"), where("userId","==",user.uid)));
-        // Fallback: match by linkedEmail
-        if(snap.empty && user.email){
-          snap = await getDocs(query(collection(db,"clients"), where("linkedEmail","==",user.email)));
-          if(!snap.empty){
-            clientId = snap.docs[0].id;
-            await updateDoc(doc(db,"clients",clientId),{userId:user.uid});
-          }
-        } else if(!snap.empty){
-          clientId = snap.docs[0].id;
+        // 1. Workout logs
+        const logs = await loadLogs(user.uid);
+        if(logs.length > 0){
+          const local = ll(KEYS.LOGS,[]);
+          const merged = [...logs,...local];
+          const deduped = [...new Map(merged.map(l=>[l.id||l.completedAt,l])).values()];
+          deduped.sort((a,b)=>{
+            const da=a.completedAt?.toDate?a.completedAt.toDate():new Date(a.completedAt||0);
+            const db2=b.completedAt?.toDate?b.completedAt.toDate():new Date(b.completedAt||0);
+            return db2-da;
+          });
+          setWorkoutLogs(deduped); ls(KEYS.LOGS,deduped);
         }
-        if(!clientId) return;
 
-        // Real-time listener on this client's doc
-        const unsubClient = onSnapshot(doc(db,"clients",clientId), async clientSnap=>{
-          if(!clientSnap.exists()) return;
-          const cd = clientSnap.data();
-          if(cd.assignedProgramId){
-            try {
+        // 2. User doc (profile, goals, habits, wellbeing)
+        const userData = await loadUserDoc(user.uid);
+        if(userData){
+          if(userData.profile)   { ls(KEYS.PROFILE,userData.profile); }
+          if(userData.goals)     { setGoals(userData.goals);     ls(KEYS.GOALS,userData.goals); }
+          if(userData.perfGoals) { setPerfGoals(userData.perfGoals); ls(KEYS.PERF_GOALS,userData.perfGoals); }
+          if(userData.habits)    { setHabits(userData.habits);   ls(KEYS.HABITS,userData.habits); }
+          if(userData.habitDone) { setHabitDone(userData.habitDone); ls(KEYS.HABIT_DONE,userData.habitDone); }
+          if(userData.wellbeing) { ls(KEYS.WELLBEING,userData.wellbeing); }
+        }
+
+        // 3. Weight log
+        const wl = await loadWeightLog(user.uid);
+        if(wl.length > 0){ setWeightLog(wl); ls(KEYS.WEIGHT_LOG,wl); }
+
+        // 4. Today's check-in
+        try {
+          const today2 = new Date().toISOString().slice(0,10);
+          const ciSnap = await getDoc(doc(db,"checkIns",`${user.uid}_${today2}`));
+          if(ciSnap.exists()){
+            const existing = ll(KEYS.WELLBEING,{});
+            ls(KEYS.WELLBEING,{...existing,[today2]:ciSnap.data()});
+          }
+        } catch{}
+
+        // 5. Assigned program via client doc
+        try {
+          let clientSnap = await getDocs(query(collection(db,"clients"), where("userId","==",user.uid)));
+          if(clientSnap.empty && user.email){
+            clientSnap = await getDocs(query(collection(db,"clients"), where("linkedEmail","==",user.email)));
+            if(!clientSnap.empty){
+              await updateDoc(doc(db,"clients",clientSnap.docs[0].id),{userId:user.uid});
+            }
+          }
+          if(!clientSnap.empty){
+            const cd = clientSnap.docs[0].data();
+            if(cd.assignedProgramId){
               const ps = await getDoc(doc(db,"programs",cd.assignedProgramId));
               if(ps.exists()) setProgram({id:ps.id,...ps.data()});
-            } catch(e){ console.warn("program fetch:",e); }
-          } else {
-            setProgram(null);
+            }
           }
-        }, err=>console.warn("client doc listener:",err));
-        unsubRefs.current.push(unsubClient);
-      } catch(e){ console.warn("watchClientDoc:",e); }
-    };
-    watchClientDoc();
+        } catch(e){ console.warn("program load:",e); }
 
-    return cleanupListeners;
+      } catch(e){ console.warn("loadAllData:",e); }
+    };
+
+    loadAllData();
+
+    return () => {};
   },[user]);
 
   // Pass weightLog down to TrackTab and MeTab via prop
@@ -1822,7 +1869,7 @@ export default function App() {
     const logs = await loadLogs(user.uid);
     if(logs.length>0){ setWorkoutLogs(logs); ls(KEYS.LOGS,logs); }
   };
-  const handleSignOut=async()=>{ cleanupListeners(); await signOut(auth); setUser(null); setTab("today"); };
+  const handleSignOut=async()=>{ await signOut(auth); setUser(null); setTab("today"); };
 
   if(!authLoaded) return <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center"}}><div style={{fontSize:36,fontFamily:F.display,color:C.accent,letterSpacing:"0.1em"}}>LOADING...</div></div>;
   if(!user) return <LoginScreen />;
