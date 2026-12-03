@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Welcome | FRAMEWERKS</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --bg: #0D0D0D;
+    --surface: #141414;
+    --surface-raised: #1A1A1A;
+    --border: #2A2A2A;
+    --fg: #FFFFFF;
+    --fg-dim: #888888;
+    --accent: #E8FF00;
+    --accent-soft: rgba(232, 255, 0, 0.1);
+    --success: #00FF88;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    line-height: 1.6;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 16px;
+  }
+
+  .wrap {
+    max-width: 480px;
+    width: 100%;
+    padding: 3rem 0 4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+  }
+
+  .logo-area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .logo-mark {
+    width: 56px;
+    height: 56px;
+    border-radius: 14px;
+    background: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 30px;
+    color: #0D0D0D;
+    letter-spacing: -0.02em;
+  }
+
+  .brand-name {
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 1.3rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--fg-dim);
+  }
+
+  .welcome {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .welcome h1 {
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 2.2rem;
+    line-height: 1.2;
+  }
+
+  .welcome p {
+    color: var(--fg-dim);
+    font-size: 0.95rem;
+    max-width: 38ch;
+    margin-inline: auto;
+  }
+
+  .app-link-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    align-items: center;
+    text-align: center;
+  }
+
+  .app-link-card .label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-dim);
+  }
+
+  .app-url {
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 1.15rem;
+    letter-spacing: 0.03em;
+    color: var(--accent);
+    word-break: break-all;
+    user-select: all;
+  }
+
+  .btn-row {
+    display: flex;
+    gap: 0.75rem;
+    width: 100%;
+  }
+
+  .btn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.8rem 1rem;
+    border-radius: 10px;
+    font-family: 'Inter', sans-serif;
+    font-weight: 600;
+    font-size: 0.875rem;
+    border: none;
+    cursor: pointer;
+    transition: transform 0.1s, opacity 0.15s;
+    text-decoration: none;
+  }
+
+  .btn:active { transform: scale(0.97); }
+
+  .btn-primary {
+    background: var(--accent);
+    color: #0D0D0D;
+    font-weight: 700;
+  }
+
+  .btn-secondary {
+    background: var(--surface-raised);
+    color: var(--fg);
+    border: 1px solid var(--border);
+  }
+
+  .btn-secondary:hover { background: var(--border); }
+
+  .copied-toast {
+    position: fixed;
+    bottom: 2rem;
+    left: 50%;
+    transform: translateX(-50%) translateY(1rem);
+    background: var(--success);
+    color: #0D0D0D;
+    font-weight: 600;
+    font-size: 0.85rem;
+    padding: 0.6rem 1.2rem;
+    border-radius: 8px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 100;
+  }
+
+  .copied-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .steps-heading {
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 1.4rem;
+    letter-spacing: 0.04em;
+    margin: 0 0 1.25rem 0;
+  }
+
+  .step {
+    display: flex;
+    gap: 1rem;
+    padding: 1.1rem 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .step:last-child {
+    border-bottom: 1px solid var(--border);
+  }
+
+  .step-num {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: 'Bebas Neue', 'Impact', sans-serif;
+    font-size: 0.85rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 0.1rem;
+  }
+
+  .step-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .step-title {
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+
+  .step-desc {
+    font-size: 0.85rem;
+    color: var(--fg-dim);
+    line-height: 1.5;
+  }
+
+  .footer-note {
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--fg-dim);
+    line-height: 1.6;
+  }
+
+  .footer-note a {
+    color: var(--accent);
+    text-decoration: none;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <div class="logo-area">
+    <div class="logo-mark">F</div>
+    <div class="brand-name">Framewerks</div>
+  </div>
+
+  <div class="welcome">
+    <h1>Welcome to your training</h1>
+    <p>Your coach has set up a personalized program for you. Here's how to get started.</p>
+  </div>
+
+  <div class="app-link-card">
+    <div class="label">Your training app</div>
+    <div class="app-url">framewerks.kimfitcoaching.com</div>
+    <div class="btn-row">
+      <a class="btn btn-primary" href="/">Open App</a>
+      <button class="btn btn-secondary" id="copyBtn" type="button">Copy Link</button>
+    </div>
+  </div>
+
+  <div class="steps">
+    <h2 class="steps-heading">Getting started</h2>
+
+    <div class="step">
+      <div class="step-num">1</div>
+      <div class="step-text">
+        <div class="step-title">Open the link</div>
+        <div class="step-desc">Tap "Open App" above or paste the link into your phone's browser. You can also add it to your home screen for quick access.</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-num">2</div>
+      <div class="step-text">
+        <div class="step-title">Sign in with Google</div>
+        <div class="step-desc">Tap the sign-in button and use your Google account. This is how the app knows who you are and loads your program.</div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-num">3</div>
+      <div class="step-text">
+        <div class="step-title">Start your workout</div>
+        <div class="step-desc">Your program is already loaded. Tap on today's session, log your sets and weights as you go, and you're all set.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    Questions? Reach out to your coach anytime.<br>
+    Powered by <a href="/">FRAMEWERKS</a>
+  </div>
+
+</div>
+
+<div class="copied-toast" id="toast">Link copied!</div>
+
+<script>
+  const copyBtn = document.getElementById('copyBtn');
+  const toast = document.getElementById('toast');
+  const url = 'https://framewerks.kimfitcoaching.com';
+
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast();
+    } catch (e) {
+      const range = document.createRange();
+      const sel = window.getSelection();
+      const urlEl = document.querySelector('.app-url');
+      range.selectNodeContents(urlEl);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      showToast('Selected — copy with Ctrl+C');
+    }
+  });
+
+  function showToast(msg) {
+    if (msg) toast.textContent = msg;
+    toast.classList.add('show');
+    setTimeout(() => { toast.classList.remove('show'); toast.textContent = 'Link copied!'; }, 2000);
+  }
+</script>
+</body>
+</html>
