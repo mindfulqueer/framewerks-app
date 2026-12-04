@@ -655,7 +655,7 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
       const newLogs=[{id:Date.now().toString(),...entry},...existing];
       ls(KEYS.LOGS,newLogs);
       localStorage.removeItem(KEYS.ACTIVE_WORKOUT);
-      onComplete(entry);
+      onComplete(newLogs);
     };
     const togglePause=()=>{
       if(cardioPaused){
