@@ -493,6 +493,16 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
   const [summary,       setSummary]       = useState(null);
   const [summaryLoaded, setSummaryLoaded] = useState(false);
 
+  // ── Cardio session state ──
+  const [cardioPhase, setCardioPhase] = useState("start"); // start|getReady|warmup|workout|cooldown|breathing|complete
+  const [cardioTimer, setCardioTimer] = useState(0);
+  const [cardioPaused, setCardioPaused] = useState(false);
+  const [cardioEffort, setCardioEffort] = useState(5);
+  const [cardioRPM, setCardioRPM] = useState("");
+  const [cardioDistance, setCardioDistance] = useState("");
+  const cardioTimerRef = useRef(null);
+  const audioCtxRef = useRef(null);
+
   useEffect(()=>{
     if(!workout?.id || summaryLoaded) return;
     (async()=>{
@@ -550,64 +560,538 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
     onComplete(newLogs);
   };
 
-  // ── Cardio session (no sets, just timer + info) ──
+  // ── Cardio session — full 6-phase flow ──
   if(workout.type==="cardio"){
     const c=workout.cardio||{};
     const iv=c.intervals||null;
-    const fmtT=s=>s>=60?`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`:`${s}s`;
-    return (
-      <div style={{minHeight:"100vh",background:C.bg,padding:16}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
-          <button onClick={onCancel} style={{background:"none",border:"none",color:C.textMuted,fontFamily:F.body,fontSize:13,cursor:"pointer"}}>← Back</button>
-          <div style={{fontSize:16,fontFamily:F.display,color:C.accentGreen}}>{fmt(elapsed)}</div>
-        </div>
-        <div style={{textAlign:"center",marginBottom:24}}>
-          <div style={{fontSize:36,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em"}}>CARDIO</div>
-          <div style={{fontSize:18,fontFamily:F.display,color:C.text,marginTop:4}}>{workout.name}</div>
-        </div>
-        <div style={{background:C.card,borderRadius:12,border:`1px solid ${C.border}`,padding:16,marginBottom:16}}>
-          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
-            {c.modality&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODALITY</div><div style={{fontSize:15,fontFamily:F.display}}>{c.modality}</div></div>)}
-            {c.mode&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODE</div><div style={{fontSize:15,fontFamily:F.display}}>{c.mode}</div></div>)}
-            {c.effort&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>EFFORT</div><div style={{fontSize:15,fontFamily:F.display}}>{c.effort}</div></div>)}
-            {c.targetHR&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TARGET HR</div><div style={{fontSize:15,fontFamily:F.display}}>{c.targetHR}</div></div>)}
-            {c.time&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TIME</div><div style={{fontSize:15,fontFamily:F.display}}>{c.time}</div></div>)}
+    const fmtT=s=>{const m=Math.floor(s/60);const ss=s%60;return `${m}:${String(ss).padStart(2,"0")}`;};
+
+    // Web Audio chime — plays over music without pausing it
+    const playChime=(freq=880,dur=0.15,type="sine")=>{
+      try{
+        if(!audioCtxRef.current) audioCtxRef.current=new(window.AudioContext||window.webkitAudioContext)();
+        const ctx=audioCtxRef.current;
+        if(ctx.state==="suspended") ctx.resume();
+        const osc=ctx.createOscillator();
+        const gain=ctx.createGain();
+        osc.type=type;
+        osc.frequency.value=freq;
+        gain.gain.setValueAtTime(0.3,ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime);
+        osc.stop(ctx.currentTime+dur);
+      }catch(e){}
+    };
+    const chimeTransition=()=>{playChime(660,0.12);setTimeout(()=>playChime(880,0.15),140);};
+    const chimeInhale=()=>playChime(660,0.1,"sine");
+    const chimeHold=()=>playChime(550,0.08,"triangle");
+    const chimeExhale=()=>playChime(440,0.12,"sine");
+    const chimeComplete=()=>{playChime(660,0.1);setTimeout(()=>playChime(880,0.1),120);setTimeout(()=>playChime(1100,0.15),240);};
+
+    // Parse workout time from coach (e.g. "30 min" → 1800)
+    const parseTimeSec=(t)=>{
+      if(!t)return 1800;
+      const m=String(t).match(/(\d+)/);
+      return m?parseInt(m[1])*60:1800;
+    };
+    const workoutTotalSec=iv?(iv.workSec+iv.restSec)*iv.rounds:parseTimeSec(c.time);
+
+    // Start a countdown timer for a phase
+    const startCountdown=(seconds,onTick,onDone)=>{
+      setCardioTimer(seconds);
+      setCardioPaused(false);
+      if(cardioTimerRef.current) clearInterval(cardioTimerRef.current);
+      let remaining=seconds;
+      cardioTimerRef.current=setInterval(()=>{
+        if(cardioPaused) return;
+        remaining--;
+        setCardioTimer(remaining);
+        if(onTick) onTick(remaining);
+        if(remaining<=0){
+          clearInterval(cardioTimerRef.current);
+          cardioTimerRef.current=null;
+          if(onDone) onDone();
+        }
+      },1000);
+    };
+
+    // Phase transitions
+    const goGetReady=()=>{
+      setCardioPhase("getReady");
+      startCountdown(30,null,()=>{chimeTransition();goWarmup();});
+    };
+    const goWarmup=()=>{
+      setCardioPhase("warmup");
+      startCountdown(300,null,()=>{chimeTransition();goWorkout();});
+    };
+    const goWorkout=()=>{
+      setCardioPhase("workout");
+      startCountdown(workoutTotalSec,null,()=>{chimeTransition();goCooldown();});
+    };
+    const goCooldown=()=>{
+      setCardioPhase("cooldown");
+      startCountdown(120,null,()=>{chimeTransition();goBreathing();});
+    };
+    const goBreathing=()=>{
+      setCardioPhase("breathing");
+      startCountdown(180,(rem)=>{
+        // Breathing cycle: 4s inhale, 4s hold, 6s exhale = 14s total
+        const cyclePos=(180-rem)%14;
+        if(cyclePos===0) chimeInhale();
+        else if(cyclePos===4) chimeHold();
+        else if(cyclePos===8) chimeExhale();
+      },()=>{chimeComplete();setCardioPhase("complete");});
+    };
+    const finishCardio=()=>{
+      if(cardioTimerRef.current) clearInterval(cardioTimerRef.current);
+      const entry={workoutId:workout.id,workoutName:workout.name,type:"cardio",
+        cardio:{modality:c.modality,mode:c.mode,effort:c.effort,time:c.time,
+          userEffort:cardioEffort,avgRPM:cardioRPM,totalDistance:cardioDistance},
+        duration:Math.floor((Date.now()-startTime)/1000),exercises:[],
+        rating,notes,completedAt:new Date().toISOString()};
+      const existing=ll(KEYS.LOGS,[]);
+      const newLogs=[{id:Date.now().toString(),...entry},...existing];
+      ls(KEYS.LOGS,newLogs);
+      localStorage.removeItem(KEYS.ACTIVE_WORKOUT);
+      onComplete(entry);
+    };
+    const togglePause=()=>{
+      if(cardioPaused){
+        setCardioPaused(false);
+        // Restart interval with current remaining time
+        let remaining=cardioTimer;
+        if(cardioTimerRef.current) clearInterval(cardioTimerRef.current);
+        cardioTimerRef.current=setInterval(()=>{
+          remaining--;
+          setCardioTimer(remaining);
+          if(cardioPhase==="breathing"){
+            const cyclePos=(180-remaining)%14;
+            if(cyclePos===0) chimeInhale();
+            else if(cyclePos===4) chimeHold();
+            else if(cyclePos===8) chimeExhale();
+          }
+          if(remaining<=0){
+            clearInterval(cardioTimerRef.current);
+            cardioTimerRef.current=null;
+            if(cardioPhase==="getReady"){chimeTransition();goWarmup();}
+            else if(cardioPhase==="warmup"){chimeTransition();goWorkout();}
+            else if(cardioPhase==="workout"){chimeTransition();goCooldown();}
+            else if(cardioPhase==="cooldown"){chimeTransition();goBreathing();}
+            else if(cardioPhase==="breathing"){chimeComplete();setCardioPhase("complete");}
+          }
+        },1000);
+      } else {
+        setCardioPaused(true);
+        if(cardioTimerRef.current){clearInterval(cardioTimerRef.current);cardioTimerRef.current=null;}
+      }
+    };
+
+    // Cleanup on unmount
+    useEffect(()=>()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);},[]);
+
+    // ─── PHASE: START ───
+    if(cardioPhase==="start"){
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column"}}>
+          <div style={{padding:"14px 24px 8px",display:"flex",alignItems:"center",gap:8}}>
+            <button onClick={onCancel} style={{background:"none",border:"none",color:C.textMuted,fontFamily:F.body,fontSize:13,cursor:"pointer",display:"flex",alignItems:"center",gap:6}}>
+              <span style={{fontSize:18}}>←</span> Back
+            </button>
           </div>
-        </div>
-        {iv&&(()=>{
-          const totalSec=(iv.workSec+iv.restSec)*iv.rounds;
-          return (
-            <div style={{background:C.accentGreen+"0D",borderRadius:12,border:`1px solid ${C.accentGreen}33`,padding:16,marginBottom:16}}>
-              <div style={{fontSize:11,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em",marginBottom:10}}>⏱ INTERVALS</div>
-              <div style={{display:"flex",gap:16,flexWrap:"wrap",marginBottom:8}}>
-                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>RATIO</div><div style={{fontSize:18,fontFamily:F.display,color:C.accentGreen}}>{iv.ratio!=="custom"?iv.ratio:"Custom"}</div></div>
-                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>WORK</div><div style={{fontSize:18,fontFamily:F.display}}>{fmtT(iv.workSec)}</div></div>
-                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>REST</div><div style={{fontSize:18,fontFamily:F.display}}>{fmtT(iv.restSec)}</div></div>
-                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>ROUNDS</div><div style={{fontSize:18,fontFamily:F.display}}>{iv.rounds}</div></div>
-                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>TOTAL</div><div style={{fontSize:18,fontFamily:F.display,color:C.accentGreen}}>{fmtT(totalSec)}</div></div>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"0 32px",gap:32}}>
+            <div style={{width:72,height:72,borderRadius:"50%",border:`2px solid ${C.accent}33`,display:"flex",alignItems:"center",justifyContent:"center"}}>
+              <span style={{fontSize:32}}>💛</span>
+            </div>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontSize:14,fontFamily:F.display,color:C.textMuted,letterSpacing:"0.15em"}}>{workout.name.toUpperCase().replace(/cardio/i,"").trim()||"DAY"}</div>
+              <div style={{fontSize:42,fontFamily:F.display,color:C.text,letterSpacing:"0.04em",lineHeight:1}}>CARDIO</div>
+              <div style={{fontSize:14,color:C.textMuted,marginTop:12}}>{c.mode||"Steady State"} · {c.modality||"Cardio"}</div>
+            </div>
+            <div style={{width:"100%",padding:20,background:C.surface,borderRadius:14,border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",gap:16}}>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                <div style={{textAlign:"center",flex:1}}>
+                  <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:4}}>MODE</div>
+                  <div style={{fontSize:18,fontFamily:F.display,color:C.text}}>{(c.mode||"STEADY STATE").toUpperCase()}</div>
+                </div>
+                <div style={{width:1,background:C.border}}></div>
+                <div style={{textAlign:"center",flex:1}}>
+                  <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:4}}>TIME</div>
+                  <div style={{fontSize:18,fontFamily:F.display,color:C.accent}}>{c.time||"30 min"}</div>
+                </div>
               </div>
-              <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>
-                {iv.rounds} × ({fmtT(iv.workSec)} on / {fmtT(iv.restSec)} off)
+              <div style={{height:1,background:C.border}}></div>
+              <div style={{display:"flex",justifyContent:"space-between"}}>
+                {c.effort&&<div style={{textAlign:"center",flex:1}}>
+                  <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:4}}>EFFORT</div>
+                  <div style={{fontSize:18,fontFamily:F.display,color:C.accentOrange}}>{c.effort.toUpperCase()}</div>
+                </div>}
+                {c.effort&&c.targetHR&&<div style={{width:1,background:C.border}}></div>}
+                {c.targetHR&&<div style={{textAlign:"center",flex:1}}>
+                  <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:4}}>TARGET HR</div>
+                  <div style={{fontSize:18,fontFamily:F.display,color:C.accentRed}}>{c.targetHR}</div>
+                </div>}
               </div>
             </div>
-          );
-        })()}
-        {c.notes&&(<div style={{background:C.card,borderRadius:12,border:`1px solid ${C.border}`,padding:16,marginBottom:16}}><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:4}}>NOTES</div><div style={{fontSize:13,fontFamily:F.body,color:C.text,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{c.notes}</div></div>)}
-        <button onClick={()=>{
-          const entry={workoutId:workout.id,workoutName:workout.name,type:"cardio",
-            cardio:{modality:c.modality,mode:c.mode,effort:c.effort,time:c.time},
-            duration:Math.floor((Date.now()-startTime)/1000),exercises:[],
-            rating,notes,completedAt:new Date().toISOString()};
-          const existing=ll(KEYS.LOGS,[]);
-          const newLogs=[{id:Date.now().toString(),...entry},...existing];
-          ls(KEYS.LOGS,newLogs);
-          localStorage.removeItem(KEYS.ACTIVE_WORKOUT);
-          onComplete(entry);
-        }} style={{width:"100%",padding:"14px",borderRadius:10,border:"none",background:C.accentGreen,color:"#000",fontFamily:F.display,fontSize:16,cursor:"pointer",marginTop:12}}>
-          ✓ FINISH CARDIO
-        </button>
-      </div>
-    );
+            {iv&&<div style={{width:"100%",padding:14,background:C.accentGreen+"0D",borderRadius:12,border:`1px solid ${C.accentGreen}33`}}>
+              <div style={{fontSize:11,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em",marginBottom:8}}>INTERVALS</div>
+              <div style={{fontSize:13,fontFamily:F.body,color:C.textMuted}}>{iv.rounds} × ({fmtT(iv.workSec)} on / {fmtT(iv.restSec)} off) · Total: {fmtT((iv.workSec+iv.restSec)*iv.rounds)}</div>
+            </div>}
+            <button onClick={goGetReady} style={{width:140,height:140,borderRadius:"50%",background:C.accent,border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:4,boxShadow:`0 0 50px ${C.accent}33`}}>
+              <span style={{fontSize:32}}>▶</span>
+              <span style={{fontFamily:F.display,fontSize:20,color:"#0D0D0D",letterSpacing:"0.1em"}}>START</span>
+            </button>
+          </div>
+          <div style={{padding:"24px 32px 40px",textAlign:"center"}}>
+            <div style={{fontSize:12,color:C.textDim}}>Tap to begin 30-second countdown</div>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PHASE: GET READY (30s countdown) ───
+    if(cardioPhase==="getReady"){
+      const pct=((30-cardioTimer)/30)*100;
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:32,padding:"0 32px"}}>
+          <div style={{fontSize:18,fontFamily:F.display,color:C.accent,letterSpacing:"0.2em"}}>GET READY</div>
+          <div style={{position:"relative",width:200,height:200}}>
+            <svg width="200" height="200" viewBox="0 0 200 200" style={{transform:"rotate(-90deg)"}}>
+              <circle cx="100" cy="100" r="90" fill="none" stroke={C.border} strokeWidth="4"/>
+              <circle cx="100" cy="100" r="90" fill="none" stroke={C.accent} strokeWidth="4"
+                strokeDasharray="565.5" strokeDashoffset={565.5*(1-pct/100)} strokeLinecap="round"/>
+            </svg>
+            <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
+              <span style={{fontFamily:F.display,fontSize:80,color:C.text,lineHeight:1}}>{cardioTimer}</span>
+            </div>
+          </div>
+          <div style={{fontSize:14,color:C.textMuted,textAlign:"center",lineHeight:1.6}}>
+            Warm-up starts after countdown<br/><span style={{color:C.textDim}}>Get into position</span>
+          </div>
+          <button onClick={()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);goWarmup();}}
+            style={{padding:"12px 32px",borderRadius:10,border:`1px solid ${C.border}`,background:"none",fontSize:14,color:C.textMuted,cursor:"pointer",fontFamily:F.body}}>Skip to workout</button>
+        </div>
+      );
+    }
+
+    // ─── PHASE: WARM UP (5 min) ───
+    if(cardioPhase==="warmup"){
+      const total=300;const elapsed2=total-cardioTimer;const pct=(elapsed2/total)*100;
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column"}}>
+          <div style={{padding:"14px 24px 8px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <button onClick={onCancel} style={{background:"none",border:"none",color:C.textMuted,fontFamily:F.body,fontSize:13,cursor:"pointer"}}>← Back</button>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.accentOrange,letterSpacing:"0.1em"}}>WARM UP</div>
+          </div>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:28,padding:"0 32px"}}>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontFamily:F.display,fontSize:16,color:C.accentOrange,letterSpacing:"0.15em",marginBottom:4}}>WARM UP PHASE</div>
+              <div style={{fontSize:13,color:C.textMuted}}>Easy pace · Get the blood flowing</div>
+            </div>
+            <div style={{position:"relative",width:200,height:200}}>
+              <svg width="200" height="200" viewBox="0 0 200 200" style={{transform:"rotate(-90deg)"}}>
+                <circle cx="100" cy="100" r="90" fill="none" stroke={C.border} strokeWidth="5"/>
+                <circle cx="100" cy="100" r="90" fill="none" stroke={C.accentOrange} strokeWidth="5"
+                  strokeDasharray="565.5" strokeDashoffset={565.5*(1-pct/100)} strokeLinecap="round"/>
+              </svg>
+              <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+                <span style={{fontFamily:F.display,fontSize:56,color:C.text,lineHeight:1}}>{fmtT(cardioTimer)}</span>
+                <span style={{fontSize:11,color:C.textMuted,letterSpacing:"0.1em"}}>REMAINING</span>
+              </div>
+            </div>
+            <div style={{width:"100%"}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                <span style={{fontSize:11,color:C.textMuted}}>{fmtT(elapsed2)} elapsed</span>
+                <span style={{fontSize:11,color:C.textMuted}}>5:00 total</span>
+              </div>
+              <div style={{height:4,background:C.border,borderRadius:2,overflow:"hidden"}}>
+                <div style={{width:`${pct}%`,height:"100%",background:C.accentOrange,borderRadius:2}}></div>
+              </div>
+            </div>
+            <div style={{width:"100%",padding:14,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`}}>
+              <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:8}}>UP NEXT</div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div>
+                  <div style={{fontFamily:F.display,fontSize:18,color:C.text}}>{(c.mode||"STEADY STATE").toUpperCase()}</div>
+                  <div style={{fontSize:12,color:C.textMuted}}>{c.modality||"Cardio"} · {c.time||"30 min"}</div>
+                </div>
+                <div style={{fontFamily:F.display,fontSize:22,color:C.accent}}>{fmtT(workoutTotalSec)}</div>
+              </div>
+            </div>
+          </div>
+          <div style={{padding:"16px 32px 40px",display:"flex",gap:12}}>
+            <button onClick={()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);chimeTransition();goWorkout();}}
+              style={{flex:1,padding:14,borderRadius:12,border:`1px solid ${C.border}`,background:"none",fontFamily:F.display,fontSize:15,color:C.textMuted,letterSpacing:"0.08em",cursor:"pointer"}}>SKIP WARM UP</button>
+            <button onClick={togglePause}
+              style={{flex:1,padding:14,borderRadius:12,border:"none",background:C.accentOrange,fontFamily:F.display,fontSize:15,color:"#0D0D0D",letterSpacing:"0.08em",cursor:"pointer"}}>{cardioPaused?"RESUME":"PAUSE"}</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PHASE: WORKOUT ───
+    if(cardioPhase==="workout"){
+      const pct=((workoutTotalSec-cardioTimer)/workoutTotalSec)*100;
+      const elapsedW=workoutTotalSec-cardioTimer;
+      // For intervals, calculate current round and work/rest state
+      let intervalInfo=null;
+      if(iv){
+        const cycleSec=iv.workSec+iv.restSec;
+        const posInTotal=elapsedW%cycleSec;
+        const currentRound=Math.min(Math.floor(elapsedW/cycleSec)+1,iv.rounds);
+        const isWork=posInTotal<iv.workSec;
+        intervalInfo={currentRound,isWork,posInCycle:isWork?iv.workSec-posInTotal:cycleSec-posInTotal};
+      }
+      const effortColors=["#00FF88","#00FF88","#44DD66","#88CC44","#AAAA22","#E8FF00","#DDAA00","#FF8C00","#FF6622","#FF3D3D","#FF3D3D"];
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column"}}>
+          <div style={{padding:"14px 24px 0",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <button onClick={onCancel} style={{background:"none",border:"none",color:C.textMuted,fontFamily:F.body,fontSize:13,cursor:"pointer"}}>←</button>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.accentGreen,letterSpacing:"0.1em"}}>● ACTIVE</div>
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"16px 24px 0",WebkitOverflowScrolling:"touch"}}>
+            <div style={{textAlign:"center",marginBottom:16}}>
+              <div style={{fontFamily:F.display,fontSize:14,color:C.textMuted,letterSpacing:"0.15em"}}>{workout.name.toUpperCase().replace(/cardio/i,"").trim()}</div>
+              <div style={{fontFamily:F.display,fontSize:32,color:C.text,letterSpacing:"0.04em",lineHeight:1.1}}>CARDIO</div>
+            </div>
+            <div style={{padding:"12px 16px",background:C.surface,borderRadius:12,border:`1px solid ${C.border}`,marginBottom:12}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div>
+                  <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:2}}>WORKOUT</div>
+                  <div style={{fontFamily:F.display,fontSize:20,color:C.accent,letterSpacing:"0.03em"}}>{(c.mode||"STEADY STATE").toUpperCase()}</div>
+                </div>
+                <div style={{padding:"5px 10px",background:C.accent+"15",borderRadius:8}}>
+                  <span style={{fontFamily:F.display,fontSize:13,color:C.accent,letterSpacing:"0.05em"}}>{(c.modality||"CARDIO").toUpperCase()}</span>
+                </div>
+              </div>
+            </div>
+            {iv&&intervalInfo&&<div style={{padding:"12px 16px",background:intervalInfo.isWork?C.accentGreen+"12":C.accentRed+"12",borderRadius:12,border:`1px solid ${intervalInfo.isWork?C.accentGreen+"44":C.accentRed+"44"}`,marginBottom:12,textAlign:"center"}}>
+              <div style={{fontSize:10,color:intervalInfo.isWork?C.accentGreen:C.accentRed,fontWeight:700,letterSpacing:"0.12em",marginBottom:4}}>
+                {intervalInfo.isWork?"WORK":"REST"} · ROUND {intervalInfo.currentRound}/{iv.rounds}
+              </div>
+              <div style={{fontFamily:F.display,fontSize:36,color:C.text}}>{fmtT(intervalInfo.posInCycle)}</div>
+            </div>}
+            <div style={{display:"flex",gap:8,marginBottom:16}}>
+              {c.effort&&<div style={{flex:1,padding:10,background:C.surface,borderRadius:10,border:`1px solid ${C.border}`,textAlign:"center"}}>
+                <div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:4}}>EFFORT</div>
+                <div style={{fontFamily:F.display,fontSize:15,color:C.accentOrange}}>{c.effort.toUpperCase()}</div>
+              </div>}
+              {c.targetHR&&<div style={{flex:1,padding:10,background:C.surface,borderRadius:10,border:`1px solid ${C.border}`,textAlign:"center"}}>
+                <div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:4}}>TARGET HR</div>
+                <div style={{fontFamily:F.display,fontSize:15,color:C.accentRed}}>{c.targetHR}</div>
+              </div>}
+              <div style={{flex:1,padding:10,background:C.surface,borderRadius:10,border:`1px solid ${C.border}`,textAlign:"center"}}>
+                <div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:4}}>TIME</div>
+                <div style={{fontFamily:F.display,fontSize:15,color:C.accent}}>{c.time||fmtT(workoutTotalSec)}</div>
+              </div>
+            </div>
+            <div style={{background:C.surface,borderRadius:14,border:`1px solid ${C.border}`,padding:20,marginBottom:16,textAlign:"center"}}>
+              <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:12}}>WORKOUT TIMER</div>
+              <div style={{fontFamily:F.display,fontSize:64,color:C.text,lineHeight:1,marginBottom:8}}>{fmtT(cardioTimer)}</div>
+              <div style={{fontSize:12,color:C.textMuted,marginBottom:14}}>{fmtT(elapsedW)} elapsed</div>
+              <div style={{height:5,background:C.border,borderRadius:3,overflow:"hidden",marginBottom:14}}>
+                <div style={{width:`${pct}%`,height:"100%",background:`linear-gradient(90deg, ${C.accent}, ${C.accentGreen})`,borderRadius:3}}></div>
+              </div>
+              <button onClick={togglePause}
+                style={{padding:"10px 36px",borderRadius:10,border:`1px solid ${C.border}`,background:C.card,fontFamily:F.display,fontSize:15,color:C.text,letterSpacing:"0.08em",cursor:"pointer"}}>
+                {cardioPaused?"▶ RESUME":"⏸ PAUSE"}
+              </button>
+            </div>
+            <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:12,paddingLeft:4}}>YOUR FEEDBACK</div>
+            <div style={{background:C.surface,borderRadius:12,border:`1px solid ${C.border}`,padding:16,marginBottom:12}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+                <div style={{fontSize:12,color:C.textMuted,fontWeight:600}}>EFFORT SCALE</div>
+                <div style={{fontFamily:F.display,fontSize:28,color:effortColors[cardioEffort],lineHeight:1}}>{cardioEffort}</div>
+              </div>
+              <input type="range" min="1" max="10" value={cardioEffort} onChange={e=>setCardioEffort(parseInt(e.target.value))}
+                style={{width:"100%",height:8,WebkitAppearance:"none",appearance:"none",background:`linear-gradient(90deg, #00FF88, #E8FF00, #FF8C00, #FF3D3D)`,borderRadius:4,outline:"none",cursor:"pointer"}} />
+              <div style={{display:"flex",justifyContent:"space-between",marginTop:6}}>
+                <span style={{fontSize:10,color:C.accentGreen,fontWeight:700}}>1</span>
+                <span style={{fontSize:9,color:C.textDim}}>Easy</span>
+                <span style={{fontSize:10,color:C.accent}}>5</span>
+                <span style={{fontSize:9,color:C.textDim}}>Moderate</span>
+                <span style={{fontSize:10,color:C.accentRed,fontWeight:700}}>10</span>
+              </div>
+            </div>
+            <div style={{display:"flex",gap:12,marginBottom:24}}>
+              <div style={{flex:1,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`,padding:16}}>
+                <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:8}}>AVG RPM</div>
+                <input type="text" inputMode="numeric" value={cardioRPM} onChange={e=>setCardioRPM(e.target.value)} placeholder="—"
+                  style={{width:"100%",background:"none",border:"none",borderBottom:`2px solid ${C.accentBlue}44`,fontFamily:F.display,fontSize:28,color:C.accentBlue,outline:"none",padding:"4px 0",textAlign:"center"}} />
+                <div style={{fontSize:11,color:C.textMuted,textAlign:"center",marginTop:4}}>rpm</div>
+              </div>
+              <div style={{flex:1,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`,padding:16}}>
+                <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:8}}>TOTAL DISTANCE</div>
+                <input type="text" inputMode="decimal" value={cardioDistance} onChange={e=>setCardioDistance(e.target.value)} placeholder="—"
+                  style={{width:"100%",background:"none",border:"none",borderBottom:`2px solid ${C.accentBlue}44`,fontFamily:F.display,fontSize:28,color:C.accentBlue,outline:"none",padding:"4px 0",textAlign:"center"}} />
+                <div style={{fontSize:11,color:C.textMuted,textAlign:"center",marginTop:4}}>mi</div>
+              </div>
+            </div>
+          </div>
+          <div style={{padding:"12px 24px 32px",borderTop:`1px solid ${C.border}`}}>
+            <button onClick={()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);chimeTransition();goCooldown();}}
+              style={{width:"100%",padding:16,borderRadius:12,border:"none",background:C.accentGreen,fontFamily:F.display,fontSize:17,color:"#0D0D0D",letterSpacing:"0.08em",cursor:"pointer"}}>FINISH WORKOUT →</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PHASE: COOLDOWN (2 min) ───
+    if(cardioPhase==="cooldown"){
+      const total=120;const elapsed2=total-cardioTimer;const pct=(elapsed2/total)*100;
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column"}}>
+          <div style={{padding:"14px 24px 8px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.textMuted,letterSpacing:"0.1em"}}>{workout.name.toUpperCase().replace(/cardio/i,"").trim()}</div>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.accentBlue,letterSpacing:"0.1em"}}>COOL DOWN</div>
+          </div>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:28,padding:"0 32px"}}>
+            <div style={{width:64,height:64,borderRadius:"50%",background:C.accentBlue+"12",display:"flex",alignItems:"center",justifyContent:"center"}}>
+              <span style={{fontSize:28}}>❄️</span>
+            </div>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontFamily:F.display,fontSize:16,color:C.accentBlue,letterSpacing:"0.15em",marginBottom:4}}>COOL DOWN</div>
+              <div style={{fontSize:14,color:C.textMuted,lineHeight:1.6,maxWidth:260}}>Gradually reduce your pace. Let your heart rate come down.</div>
+            </div>
+            <div style={{position:"relative",width:200,height:200}}>
+              <svg width="200" height="200" viewBox="0 0 200 200" style={{transform:"rotate(-90deg)"}}>
+                <circle cx="100" cy="100" r="90" fill="none" stroke={C.border} strokeWidth="5"/>
+                <circle cx="100" cy="100" r="90" fill="none" stroke={C.accentBlue} strokeWidth="5"
+                  strokeDasharray="565.5" strokeDashoffset={565.5*(1-pct/100)} strokeLinecap="round"/>
+              </svg>
+              <div style={{position:"absolute",inset:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+                <span style={{fontFamily:F.display,fontSize:56,color:C.text,lineHeight:1}}>{fmtT(cardioTimer)}</span>
+                <span style={{fontSize:11,color:C.textMuted,letterSpacing:"0.1em"}}>REMAINING</span>
+              </div>
+            </div>
+            <div style={{width:"100%"}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                <span style={{fontSize:11,color:C.textMuted}}>{fmtT(elapsed2)} elapsed</span>
+                <span style={{fontSize:11,color:C.textMuted}}>2:00 total</span>
+              </div>
+              <div style={{height:4,background:C.border,borderRadius:2,overflow:"hidden"}}>
+                <div style={{width:`${pct}%`,height:"100%",background:C.accentBlue,borderRadius:2}}></div>
+              </div>
+            </div>
+            <div style={{width:"100%",padding:14,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`}}>
+              <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:8}}>UP NEXT</div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div>
+                  <div style={{fontFamily:F.display,fontSize:18,color:C.text}}>BREATHING</div>
+                  <div style={{fontSize:12,color:C.textMuted}}>3 minutes · Guided</div>
+                </div>
+                <div style={{fontFamily:F.display,fontSize:22,color:C.accentGreen}}>3:00</div>
+              </div>
+            </div>
+          </div>
+          <div style={{padding:"16px 32px 40px",display:"flex",gap:12}}>
+            <button onClick={()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);chimeTransition();goBreathing();}}
+              style={{flex:1,padding:14,borderRadius:12,border:`1px solid ${C.border}`,background:"none",fontFamily:F.display,fontSize:15,color:C.textMuted,letterSpacing:"0.08em",cursor:"pointer"}}>SKIP</button>
+            <button onClick={togglePause}
+              style={{flex:1,padding:14,borderRadius:12,border:"none",background:C.accentBlue,fontFamily:F.display,fontSize:15,color:"#0D0D0D",letterSpacing:"0.08em",cursor:"pointer"}}>{cardioPaused?"RESUME":"PAUSE"}</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PHASE: BREATHING (3 min) ───
+    if(cardioPhase==="breathing"){
+      const total=180;const elapsed2=total-cardioTimer;const pct=(elapsed2/total)*100;
+      const cyclePos=elapsed2%14;
+      let breathLabel="INHALE";let breathSub="Through your nose · 4 seconds";let breathColor=C.accentGreen;
+      if(cyclePos>=4&&cyclePos<8){breathLabel="HOLD";breathSub="Hold your breath · 4 seconds";breathColor=C.text;}
+      if(cyclePos>=8){breathLabel="EXHALE";breathSub="Through your mouth · 6 seconds";breathColor=C.accentGreen;}
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column"}}>
+          <div style={{padding:"14px 24px 8px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.textMuted,letterSpacing:"0.1em"}}>{workout.name.toUpperCase().replace(/cardio/i,"").trim()}</div>
+            <div style={{fontFamily:F.display,fontSize:14,color:C.accentGreen,letterSpacing:"0.1em"}}>BREATHING</div>
+          </div>
+          <div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:24,padding:"0 32px"}}>
+            <div style={{textAlign:"center"}}>
+              <div style={{fontFamily:F.display,fontSize:40,color:breathColor,letterSpacing:"0.08em",lineHeight:1,marginBottom:8}}>{breathLabel}</div>
+              <div style={{fontSize:14,color:C.textMuted}}>{breathSub}</div>
+            </div>
+            <div style={{position:"relative",width:160,height:160}}>
+              <div style={{width:160,height:160,borderRadius:"50%",background:C.accentGreen+"0D",border:`2px solid ${C.accentGreen}33`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+                <div style={{fontFamily:F.display,fontSize:48,color:C.text,lineHeight:1}}>{fmtT(cardioTimer)}</div>
+                <div style={{fontSize:10,color:C.textMuted,letterSpacing:"0.1em",marginTop:4}}>REMAINING</div>
+              </div>
+            </div>
+            <div style={{width:"100%",padding:16,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`}}>
+              <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:12}}>BREATHING PATTERN</div>
+              <div style={{display:"flex",gap:8}}>
+                <div style={{flex:1,textAlign:"center",padding:"10px 0",background:cyclePos<4?C.accentGreen+"15":"transparent",borderRadius:8,border:`1px solid ${cyclePos<4?C.accentGreen+"44":C.border}`}}>
+                  <div style={{fontFamily:F.display,fontSize:22,color:cyclePos<4?C.accentGreen:C.text,lineHeight:1}}>4s</div>
+                  <div style={{fontSize:9,color:C.textMuted,marginTop:4,fontWeight:600,letterSpacing:"0.08em"}}>INHALE</div>
+                </div>
+                <div style={{flex:1,textAlign:"center",padding:"10px 0",background:cyclePos>=4&&cyclePos<8?C.text+"15":"transparent",borderRadius:8,border:`1px solid ${cyclePos>=4&&cyclePos<8?C.text+"44":C.border}`}}>
+                  <div style={{fontFamily:F.display,fontSize:22,color:C.text,lineHeight:1}}>4s</div>
+                  <div style={{fontSize:9,color:C.textMuted,marginTop:4,fontWeight:600,letterSpacing:"0.08em"}}>HOLD</div>
+                </div>
+                <div style={{flex:1,textAlign:"center",padding:"10px 0",background:cyclePos>=8?C.accentGreen+"15":"transparent",borderRadius:8,border:`1px solid ${cyclePos>=8?C.accentGreen+"44":C.border}`}}>
+                  <div style={{fontFamily:F.display,fontSize:22,color:cyclePos>=8?C.accentGreen:C.text,lineHeight:1}}>6s</div>
+                  <div style={{fontSize:9,color:C.textMuted,marginTop:4,fontWeight:600,letterSpacing:"0.08em"}}>EXHALE</div>
+                </div>
+              </div>
+            </div>
+            <div style={{width:"100%"}}>
+              <div style={{height:4,background:C.border,borderRadius:2,overflow:"hidden"}}>
+                <div style={{width:`${pct}%`,height:"100%",background:C.accentGreen,borderRadius:2}}></div>
+              </div>
+              <div style={{display:"flex",justifyContent:"space-between",marginTop:6}}>
+                <span style={{fontSize:11,color:C.textMuted}}>{fmtT(elapsed2)}</span>
+                <span style={{fontSize:11,color:C.textMuted}}>3:00</span>
+              </div>
+            </div>
+            <div style={{textAlign:"center",maxWidth:260}}>
+              <div style={{fontSize:13,color:C.textMuted,lineHeight:1.6,fontStyle:"italic"}}>"Recovery starts with the breath. Bring your nervous system back to baseline."</div>
+            </div>
+          </div>
+          <div style={{padding:"16px 32px 40px",display:"flex",gap:12}}>
+            <button onClick={()=>{if(cardioTimerRef.current)clearInterval(cardioTimerRef.current);chimeComplete();setCardioPhase("complete");}}
+              style={{flex:1,padding:14,borderRadius:12,border:`1px solid ${C.border}`,background:"none",fontFamily:F.display,fontSize:15,color:C.textMuted,letterSpacing:"0.08em",cursor:"pointer"}}>SKIP</button>
+            <button onClick={togglePause}
+              style={{flex:1,padding:14,borderRadius:12,border:"none",background:C.accentGreen,fontFamily:F.display,fontSize:15,color:"#0D0D0D",letterSpacing:"0.08em",cursor:"pointer"}}>{cardioPaused?"RESUME":"PAUSE"}</button>
+          </div>
+        </div>
+      );
+    }
+
+    // ─── PHASE: COMPLETE ───
+    if(cardioPhase==="complete"){
+      return (
+        <div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:32,padding:"0 32px"}}>
+          <div style={{width:80,height:80,borderRadius:"50%",background:C.accentGreen+"20",display:"flex",alignItems:"center",justifyContent:"center"}}>
+            <span style={{fontSize:40}}>✓</span>
+          </div>
+          <div style={{textAlign:"center"}}>
+            <div style={{fontFamily:F.display,fontSize:36,color:C.accentGreen,letterSpacing:"0.06em",marginBottom:8}}>SESSION COMPLETE</div>
+            <div style={{fontSize:14,color:C.textMuted}}>Total time: {fmt(elapsed)}</div>
+          </div>
+          <div style={{width:"100%",padding:16,background:C.surface,borderRadius:12,border:`1px solid ${C.border}`}}>
+            <div style={{fontSize:10,color:C.textMuted,fontWeight:700,letterSpacing:"0.12em",marginBottom:12}}>SESSION SUMMARY</div>
+            <div style={{display:"flex",justifyContent:"space-around"}}>
+              <div style={{textAlign:"center"}}>
+                <div style={{fontFamily:F.display,fontSize:24,color:C.accentOrange}}>{cardioEffort}</div>
+                <div style={{fontSize:10,color:C.textMuted}}>EFFORT</div>
+              </div>
+              {cardioRPM&&<div style={{textAlign:"center"}}>
+                <div style={{fontFamily:F.display,fontSize:24,color:C.accentBlue}}>{cardioRPM}</div>
+                <div style={{fontSize:10,color:C.textMuted}}>AVG RPM</div>
+              </div>}
+              {cardioDistance&&<div style={{textAlign:"center"}}>
+                <div style={{fontFamily:F.display,fontSize:24,color:C.accentBlue}}>{cardioDistance}</div>
+                <div style={{fontSize:10,color:C.textMuted}}>DISTANCE</div>
+              </div>}
+            </div>
+          </div>
+          <button onClick={finishCardio}
+            style={{width:"100%",padding:16,borderRadius:12,border:"none",background:C.accentGreen,fontFamily:F.display,fontSize:18,color:"#0D0D0D",letterSpacing:"0.08em",cursor:"pointer"}}>SAVE & FINISH</button>
+        </div>
+      );
+    }
   }
 
   if(phase==="warmup" && summaryLoaded && summary && !ll("fw_saw_summary_"+workout.id)){
