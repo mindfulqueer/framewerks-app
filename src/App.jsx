@@ -810,7 +810,7 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
                     <input type="number" inputMode="decimal" placeholder={ex.startWeight||"0"} value={set.weight}
                       onChange={e=>updateSet(ex.id,si,"weight",e.target.value)}
                       style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
-                    <input type="number" placeholder={repsArr[si]||"0"} value={set.reps}
+                    <input type="number" inputMode="numeric" placeholder={repsArr[si]||"0"} value={set.reps}
                       onChange={e=>updateSet(ex.id,si,"reps",e.target.value)}
                       style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
                     <button onClick={()=>updateSet(ex.id,si,"done",!set.done)}
