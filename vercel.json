@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/welcome", "destination": "/welcome.html" },
+    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+  ]
+}
