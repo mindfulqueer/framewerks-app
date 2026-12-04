@@ -129,6 +129,8 @@ const ALL_HABITS = [
 // ─── Converters ───────────────────────────────────────────────────────────────
 const dayToWorkout = day => ({
   id:day.id, name:day.name,
+  type:day.type||"strength",
+  cardio:day.cardio||null,
   warmup:day.warmup||[],
   cooldown:day.cooldown||{exercises:[],breathing:{pattern:"4-4-4-4",notes:""}},
   exercises:(day.blocks||[]).flatMap((block,bi)=>
@@ -548,6 +550,66 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
     onComplete(newLogs);
   };
 
+  // ── Cardio session (no sets, just timer + info) ──
+  if(workout.type==="cardio"){
+    const c=workout.cardio||{};
+    const iv=c.intervals||null;
+    const fmtT=s=>s>=60?`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`:`${s}s`;
+    return (
+      <div style={{minHeight:"100vh",background:C.bg,padding:16}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+          <button onClick={onCancel} style={{background:"none",border:"none",color:C.textMuted,fontFamily:F.body,fontSize:13,cursor:"pointer"}}>← Back</button>
+          <div style={{fontSize:16,fontFamily:F.display,color:C.accentGreen}}>{fmt(elapsed)}</div>
+        </div>
+        <div style={{textAlign:"center",marginBottom:24}}>
+          <div style={{fontSize:36,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em"}}>CARDIO</div>
+          <div style={{fontSize:18,fontFamily:F.display,color:C.text,marginTop:4}}>{workout.name}</div>
+        </div>
+        <div style={{background:C.card,borderRadius:12,border:`1px solid ${C.border}`,padding:16,marginBottom:16}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+            {c.modality&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODALITY</div><div style={{fontSize:15,fontFamily:F.display}}>{c.modality}</div></div>)}
+            {c.mode&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODE</div><div style={{fontSize:15,fontFamily:F.display}}>{c.mode}</div></div>)}
+            {c.effort&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>EFFORT</div><div style={{fontSize:15,fontFamily:F.display}}>{c.effort}</div></div>)}
+            {c.targetHR&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TARGET HR</div><div style={{fontSize:15,fontFamily:F.display}}>{c.targetHR}</div></div>)}
+            {c.time&&(<div><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TIME</div><div style={{fontSize:15,fontFamily:F.display}}>{c.time}</div></div>)}
+          </div>
+        </div>
+        {iv&&(()=>{
+          const totalSec=(iv.workSec+iv.restSec)*iv.rounds;
+          return (
+            <div style={{background:C.accentGreen+"0D",borderRadius:12,border:`1px solid ${C.accentGreen}33`,padding:16,marginBottom:16}}>
+              <div style={{fontSize:11,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em",marginBottom:10}}>⏱ INTERVALS</div>
+              <div style={{display:"flex",gap:16,flexWrap:"wrap",marginBottom:8}}>
+                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>RATIO</div><div style={{fontSize:18,fontFamily:F.display,color:C.accentGreen}}>{iv.ratio!=="custom"?iv.ratio:"Custom"}</div></div>
+                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>WORK</div><div style={{fontSize:18,fontFamily:F.display}}>{fmtT(iv.workSec)}</div></div>
+                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>REST</div><div style={{fontSize:18,fontFamily:F.display}}>{fmtT(iv.restSec)}</div></div>
+                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>ROUNDS</div><div style={{fontSize:18,fontFamily:F.display}}>{iv.rounds}</div></div>
+                <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>TOTAL</div><div style={{fontSize:18,fontFamily:F.display,color:C.accentGreen}}>{fmtT(totalSec)}</div></div>
+              </div>
+              <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>
+                {iv.rounds} × ({fmtT(iv.workSec)} on / {fmtT(iv.restSec)} off)
+              </div>
+            </div>
+          );
+        })()}
+        {c.notes&&(<div style={{background:C.card,borderRadius:12,border:`1px solid ${C.border}`,padding:16,marginBottom:16}}><div style={{fontSize:9,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em",marginBottom:4}}>NOTES</div><div style={{fontSize:13,fontFamily:F.body,color:C.text,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{c.notes}</div></div>)}
+        <button onClick={()=>{
+          const entry={workoutId:workout.id,workoutName:workout.name,type:"cardio",
+            cardio:{modality:c.modality,mode:c.mode,effort:c.effort,time:c.time},
+            duration:Math.floor((Date.now()-startTime)/1000),exercises:[],
+            rating,notes,completedAt:new Date().toISOString()};
+          const existing=ll(KEYS.LOGS,[]);
+          const newLogs=[{id:Date.now().toString(),...entry},...existing];
+          ls(KEYS.LOGS,newLogs);
+          localStorage.removeItem(KEYS.ACTIVE_WORKOUT);
+          onComplete(entry);
+        }} style={{width:"100%",padding:"14px",borderRadius:10,border:"none",background:C.accentGreen,color:"#000",fontFamily:F.display,fontSize:16,cursor:"pointer",marginTop:12}}>
+          ✓ FINISH CARDIO
+        </button>
+      </div>
+    );
+  }
+
   if(phase==="warmup" && summaryLoaded && summary && !ll("fw_saw_summary_"+workout.id)){
     return (
       <div style={{minHeight:"100vh",background:C.bg,color:C.text,fontFamily:F.display,padding:"32px 20px",display:"flex",flexDirection:"column"}}>
@@ -848,7 +910,7 @@ function TodayTab({ user, workoutLogs, program, perfGoals, goals, habits, habitD
             <div>
               <span style={{fontSize:10,fontFamily:F.body,fontWeight:700,background:C.accent+"20",color:C.accent,border:`1px solid ${C.accent}33`,padding:"3px 10px",borderRadius:20}}>TODAY</span>
               <div style={{fontSize:26,fontFamily:F.display,marginTop:6}}>{todayWorkout.name}</div>
-              <div style={{fontSize:11,fontFamily:F.body,color:C.textMuted}}>{todayWorkout.exercises.length} exercises · {program?.name}</div>
+              <div style={{fontSize:11,fontFamily:F.body,color:C.textMuted}}>{todayWorkout.type==="cardio"?`Cardio · ${todayWorkout.cardio?.modality||""}`:todayWorkout.exercises.length+" exercises"} · {program?.name}</div>
             </div>
           </div>
           <button onClick={()=>onStartWorkout(todayWorkout)}
@@ -965,12 +1027,44 @@ function ProgramTab({ program, onStartWorkout }) {
               <div>
                 <div style={{fontSize:10,fontFamily:F.body,color:C.textMuted,fontWeight:700}}>DAY {i+1}</div>
                 <div style={{fontSize:22,fontFamily:F.display,marginTop:2}}>{day.name}</div>
-                <div style={{fontSize:11,fontFamily:F.body,color:C.textMuted}}>{w.exercises.length} exercises</div>
+                <div style={{fontSize:11,fontFamily:F.body,color:C.textMuted}}>{day.type==="cardio"?`Cardio · ${day.cardio?.modality||""}`:w.exercises.length+" exercises"}</div>
               </div>
               <div style={{fontSize:22,color:C.textDim,transform:isExp?"rotate(180deg)":"none",transition:"transform 0.2s"}}>↓</div>
             </div>
             {isExp&&(
               <div style={{marginTop:14,borderTop:`1px solid ${C.border}`,paddingTop:14}}>
+                {/* Cardio day view */}
+                {day.type==="cardio"?(
+                  <div style={{marginBottom:12}}>
+                    <div style={{fontSize:14,fontFamily:F.display,color:C.accentGreen,letterSpacing:"0.08em",marginBottom:12}}>CARDIO SESSION</div>
+                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+                      {day.cardio?.modality&&(<div><div style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODALITY</div><div style={{fontSize:14,fontFamily:F.body}}>{day.cardio.modality}</div></div>)}
+                      {day.cardio?.mode&&(<div><div style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>MODE</div><div style={{fontSize:14,fontFamily:F.body}}>{day.cardio.mode}</div></div>)}
+                      {day.cardio?.effort&&(<div><div style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>EFFORT</div><div style={{fontSize:14,fontFamily:F.body}}>{day.cardio.effort}</div></div>)}
+                      {day.cardio?.targetHR&&(<div><div style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TARGET HR</div><div style={{fontSize:14,fontFamily:F.body}}>{day.cardio.targetHR}</div></div>)}
+                      {day.cardio?.time&&(<div><div style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700,letterSpacing:"0.1em"}}>TIME</div><div style={{fontSize:14,fontFamily:F.body}}>{day.cardio.time}</div></div>)}
+                    </div>
+                    {day.cardio?.intervals&&(()=>{
+                      const iv=day.cardio.intervals;
+                      const fmtT=s=>s>=60?`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`:`${s}s`;
+                      const totalSec=(iv.workSec+iv.restSec)*iv.rounds;
+                      return (
+                        <div style={{padding:12,background:C.accentGreen+"0D",borderRadius:10,border:`1px solid ${C.accentGreen}33`,marginBottom:12}}>
+                          <div style={{fontSize:10,fontFamily:F.body,color:C.accentGreen,fontWeight:700,letterSpacing:"0.1em",marginBottom:8}}>⏱ INTERVALS</div>
+                          <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+                            <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>RATIO</div><div style={{fontSize:16,fontFamily:F.display,color:C.accentGreen}}>{iv.ratio!=="custom"?iv.ratio:"Custom"}</div></div>
+                            <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>WORK</div><div style={{fontSize:16,fontFamily:F.display}}>{fmtT(iv.workSec)}</div></div>
+                            <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>REST</div><div style={{fontSize:16,fontFamily:F.display}}>{fmtT(iv.restSec)}</div></div>
+                            <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>ROUNDS</div><div style={{fontSize:16,fontFamily:F.display}}>{iv.rounds}</div></div>
+                            <div><div style={{fontSize:9,color:C.textMuted,fontWeight:700}}>TOTAL</div><div style={{fontSize:16,fontFamily:F.display,color:C.accentGreen}}>{fmtT(totalSec)}</div></div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    {day.cardio?.notes&&(<div style={{fontSize:12,fontFamily:F.body,color:C.textMuted,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{day.cardio.notes}</div>)}
+                  </div>
+                ):(
+                <>
                 {/* Warm up */}
                 {day.warmup?.length>0&&(
                   <div style={{marginBottom:12}}>
@@ -1026,9 +1120,10 @@ function ProgramTab({ program, onStartWorkout }) {
                     )}
                   </div>
                 )}
+                </>)}
                 <button onClick={()=>onStartWorkout(w)}
-                  style={{width:"100%",padding:"12px",borderRadius:8,border:"none",background:C.accent,color:"#000",fontFamily:F.display,fontSize:16,cursor:"pointer"}}>
-                  START DAY {i+1}
+                  style={{width:"100%",padding:"12px",borderRadius:8,border:"none",background:day.type==="cardio"?C.accentGreen:C.accent,color:"#000",fontFamily:F.display,fontSize:16,cursor:"pointer"}}>
+                  {day.type==="cardio"?"▶ START CARDIO":`START DAY ${i+1}`}
                 </button>
               </div>
             )}
