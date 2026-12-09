@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
   getFirestore, collection, query, where, orderBy, getDocs,
@@ -465,15 +465,66 @@ function BreathingScreen({ breathing, onFinish }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // ACTIVE WORKOUT
 // ═══════════════════════════════════════════════════════════════════════════════
-function ActiveWorkout({ user, workout, onComplete, onCancel }) {
+function ActiveWorkout({ user, workout, onComplete, onCancel, workoutLogs: wlProp }) {
   // Restore or init set data
+  // Build lookup of last week's weights per exercise (from workoutLogs or localStorage)
+  const allLogs = wlProp && wlProp.length > 0 ? wlProp : ll(KEYS.LOGS, []);
+  const prevWeights = useMemo(() => {
+    const pw = {};
+    workout.exercises.forEach(ex => {
+      // Find the most recent log that contains this exercise
+      for (const log of allLogs) {
+        if (!log.exercises) continue;
+        const match = log.exercises.find(e => e.name && ex.name && e.name.toLowerCase() === ex.name.toLowerCase());
+        if (match && match.sets) {
+          pw[ex.id] = match.sets.map(s => s.weight || "");
+          break;
+        }
+      }
+    });
+    return pw;
+  }, [workout.exercises, allLogs]);
+
+  // Personal bests lookup
+  const personalBests = useMemo(() => {
+    const pb = {};
+    allLogs.forEach(log => {
+      if (!log.exercises) return;
+      log.exercises.forEach(ex => {
+        if (!ex.name || !ex.sets) return;
+        const key = ex.name.toLowerCase();
+        ex.sets.forEach(s => {
+          const w = parseFloat(s.weight) || 0;
+          if (w > (pb[key]?.weight || 0)) {
+            pb[key] = { weight: w, date: log.completedAt };
+          }
+        });
+      });
+    });
+    return pb;
+  }, [allLogs]);
+
+  // All unique exercise names for search
+  const allExerciseNames = useMemo(() => {
+    const names = new Set();
+    allLogs.forEach(log => {
+      if (!log.exercises) return;
+      log.exercises.forEach(ex => { if (ex.name) names.add(ex.name); });
+    });
+    return [...names].sort();
+  }, [allLogs]);
+
+  // Search state
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
   const initSetData = () => {
     const saved = ll(KEYS.ACTIVE_WORKOUT);
     if(saved && saved.workoutId===workout.id) return saved.setData;
     return workout.exercises.reduce((acc,ex)=>{
       const reps=parseReps(ex.reps,ex.sets);
       acc[ex.id]=Array(ex.sets).fill(null).map((_,si)=>({
-        reps:reps[si]||"", weight:ex.startWeight||"", done:false
+        reps:reps[si]||"", weight:"", done:false
       }));
       return acc;
     },{});
@@ -531,12 +582,24 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
       if(field==="weight" && si===0){
         next[exId]=next[exId].map((s,i)=>i===0?s:s.done?s:{...s,weight:value});
       }
-      // Sync set completion
-      if(field==="done"&&value===true&&user){
-        syncSet(user.uid,logIdRef.current||"pending",{
-          exerciseName:workout.exercises.find(e=>e.id===exId)?.name,
-          setNumber:si+1,reps:next[exId][si].reps,weight:next[exId][si].weight,workoutName:workout.name
-        });
+      // Auto-complete: mark done when both weight and reps are filled
+      if(field==="weight"||field==="reps"){
+        const s=next[exId][si];
+        const hasWeight=field==="weight"?String(value).trim()!=="":String(s.weight).trim()!=="";
+        const hasReps=field==="reps"?String(value).trim()!=="":String(s.reps).trim()!=="";
+        if(hasWeight&&hasReps&&!s.done){
+          next[exId][si]={...next[exId][si],done:true};
+          if(user){
+            syncSet(user.uid,logIdRef.current||"pending",{
+              exerciseName:workout.exercises.find(e=>e.id===exId)?.name,
+              setNumber:si+1,reps:next[exId][si].reps,weight:next[exId][si].weight,workoutName:workout.name
+            });
+          }
+        }
+        // If either field is cleared, un-complete
+        if((!hasWeight||!hasReps)&&s.done){
+          next[exId][si]={...next[exId][si],done:false};
+        }
       }
       return next;
     });
@@ -1269,10 +1332,16 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
               {/* Exercise card */}
               <div style={{background:C.card,border:`1px solid ${C.accent}44`,borderRadius:12,padding:"14px",marginBottom:4}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
-                  <div>
+                  <div style={{flex:1}}>
                     <div style={{fontSize:22}}>{exLbl} — {ex.name}</div>
-                    <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} sets · {ex.reps}</div>
+                    <div style={{fontSize:12,fontFamily:F.body,color:C.textMuted}}>{ex.sets} sets · {ex.reps}{ex.rpe?` · RPE ${ex.rpe}`:""}</div>
                   </div>
+                  {personalBests[ex.name?.toLowerCase()]&&(
+                    <div style={{textAlign:"right",paddingLeft:8}}>
+                      <div style={{fontSize:10,fontFamily:F.body,color:C.textDim,letterSpacing:"0.1em"}}>PR</div>
+                      <div style={{fontSize:18,fontFamily:F.display,color:C.accent}}>{personalBests[ex.name.toLowerCase()].weight}</div>
+                    </div>
+                  )}
                 </div>
                 <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
                   {ex.tempo&&<span style={{fontSize:11,fontFamily:F.body,background:C.surface,borderRadius:6,padding:"3px 9px",color:C.textMuted}}>TEMPO: {ex.tempo}</span>}
@@ -1285,28 +1354,76 @@ function ActiveWorkout({ user, workout, onComplete, onCancel }) {
 
               {/* Sets table */}
               <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:"12px"}}>
-                <div style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,marginBottom:6}}>
-                  {["SET","WEIGHT","REPS","✓"].map(h=><div key={h} style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700}}>{h}</div>)}
+                <div style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 28px",gap:8,marginBottom:6}}>
+                  {["SET","WEIGHT","REPS",""].map(h=><div key={h} style={{fontSize:9,fontFamily:F.body,color:C.textMuted,fontWeight:700}}>{h}</div>)}
                 </div>
-                {setData[ex.id]?.map((set,si)=>(
-                  <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 40px",gap:8,alignItems:"center",padding:"6px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
+                {setData[ex.id]?.map((set,si)=>{
+                  const prevW = prevWeights[ex.id]?.[si] || "";
+                  return (
+                  <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 28px",gap:8,alignItems:"center",padding:"6px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
                     <div style={{fontSize:14,fontFamily:F.display,color:set.done?C.accentBlue:C.textMuted}}>{si+1}</div>
-                    <input type="number" inputMode="decimal" placeholder={ex.startWeight||"0"} value={set.weight}
+                    <input type="number" inputMode="decimal" placeholder={prevW ? String(prevW) : (ex.startWeight||"0")} value={set.weight}
                       onChange={e=>updateSet(ex.id,si,"weight",e.target.value)}
-                      style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
+                      onFocus={e=>{if(!set.weight)e.target.value="";}}
+                      style={{background:C.surface,border:`1px solid ${set.done?C.accent+"66":C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
                     <input type="number" inputMode="numeric" placeholder={repsArr[si]||"0"} value={set.reps}
                       onChange={e=>updateSet(ex.id,si,"reps",e.target.value)}
-                      style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
-                    <button onClick={()=>updateSet(ex.id,si,"done",!set.done)}
-                      style={{width:36,height:36,borderRadius:8,border:`1px solid ${set.done?C.accent:C.border}`,background:set.done?C.accent:"transparent",color:set.done?"#000":C.textDim,fontSize:16,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}>
-                      ✓
-                    </button>
+                      style={{background:C.surface,border:`1px solid ${set.done?C.accent+"66":C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
+                    <div style={{width:28,height:28,borderRadius:8,background:set.done?C.accent:"transparent",border:set.done?"none":`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"center",transition:"all 0.2s"}}>
+                      {set.done&&<span style={{color:"#000",fontSize:14,fontWeight:700}}>✓</span>}
+                    </div>
                   </div>
-                ))}
+                  );
+                })}
+                {prevWeights[ex.id]&&prevWeights[ex.id].some(w=>w)&&(
+                  <div style={{fontSize:10,fontFamily:F.body,color:C.textDim,marginTop:6,fontStyle:"italic"}}>
+                    Last session: {prevWeights[ex.id].filter(w=>w).map((w,i)=>`Set ${i+1}: ${w} lbs`).join(" · ")}
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
+
+        {/* Exercise Search + Personal Bests */}
+        <button onClick={()=>setShowSearch(!showSearch)}
+          style={{width:"100%",padding:"10px",borderRadius:8,border:`1px solid ${C.border}`,background:showSearch?C.accent:"transparent",
+            color:showSearch?"#000":C.textMuted,fontFamily:F.display,fontSize:13,cursor:"pointer",marginBottom:8,letterSpacing:"0.06em"}}>
+          {showSearch?"CLOSE":"🔍 SEARCH EXERCISES & PERSONAL BESTS"}
+        </button>
+        {showSearch&&(
+          <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:"14px",marginBottom:12}}>
+            <input type="text" placeholder="Search exercise..." value={searchQuery} onChange={e=>setSearchQuery(e.target.value)}
+              style={{width:"100%",background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 12px",color:C.text,fontSize:14,fontFamily:F.body,outline:"none",marginBottom:10,boxSizing:"border-box"}} />
+            <div style={{maxHeight:220,overflowY:"auto"}}>
+              {allExerciseNames
+                .filter(n=>!searchQuery||n.toLowerCase().includes(searchQuery.toLowerCase()))
+                .slice(0,20)
+                .map(name=>{
+                  const pb=personalBests[name.toLowerCase()];
+                  return (
+                    <div key={name} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:`1px solid ${C.border}`}}>
+                      <div style={{fontSize:13,fontFamily:F.body,color:C.text}}>{name}</div>
+                      {pb?(
+                        <div style={{textAlign:"right"}}>
+                          <div style={{fontSize:14,fontFamily:F.display,color:C.accent}}>{pb.weight} lbs</div>
+                          <div style={{fontSize:10,fontFamily:F.body,color:C.textDim}}>
+                            {pb.date?new Date(pb.date).toLocaleDateString("en-US",{month:"short",day:"numeric"}):""}
+                          </div>
+                        </div>
+                      ):(
+                        <div style={{fontSize:11,fontFamily:F.body,color:C.textDim}}>No data</div>
+                      )}
+                    </div>
+                  );
+                })
+              }
+              {allExerciseNames.filter(n=>!searchQuery||n.toLowerCase().includes(searchQuery.toLowerCase())).length===0&&(
+                <div style={{fontSize:12,fontFamily:F.body,color:C.textDim,textAlign:"center",padding:16}}>No exercises found</div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Block nav */}
         <div style={{display:"flex",gap:10,marginBottom:10}}>
@@ -2404,7 +2521,7 @@ export default function App() {
 
   if(!authLoaded) return <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center"}}><div style={{fontSize:36,fontFamily:F.display,color:C.accent,letterSpacing:"0.1em"}}>LOADING...</div></div>;
   if(!user) return <LoginScreen />;
-  if(activeWorkout) return <ActiveWorkout user={user} workout={activeWorkout} onComplete={handleComplete} onCancel={()=>setActiveWorkout(null)} />;
+  if(activeWorkout) return <ActiveWorkout user={user} workout={activeWorkout} onComplete={handleComplete} onCancel={()=>setActiveWorkout(null)} workoutLogs={workoutLogs} />;
 
   const nav=[{id:"today",icon:"🏠",label:"Today"},{id:"program",icon:"📋",label:"Program"},{id:"habits",icon:"🔥",label:"Habits"},{id:"track",icon:"📊",label:"Track"},{id:"me",icon:"👤",label:"Me"}];
 
