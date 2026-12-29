@@ -1362,7 +1362,7 @@ function ActiveWorkout({ user, workout, onComplete, onCancel, workoutLogs: wlPro
                   return (
                   <div key={si} style={{display:"grid",gridTemplateColumns:"28px 1fr 1fr 28px",gap:8,alignItems:"center",padding:"6px 0",borderTop:`1px solid ${C.border}`,opacity:set.done?0.6:1}}>
                     <div style={{fontSize:14,fontFamily:F.display,color:set.done?C.accentBlue:C.textMuted}}>{si+1}</div>
-                    <input type="number" inputMode="decimal" placeholder={prevW ? String(prevW) : (ex.startWeight||"0")} value={set.weight}
+                    <input type="text" inputMode="text" placeholder={prevW ? String(prevW) : (ex.startWeight||"0")} value={set.weight}
                       onChange={e=>updateSet(ex.id,si,"weight",e.target.value)}
                       onFocus={e=>{if(!set.weight)e.target.value="";}}
                       style={{background:C.surface,border:`1px solid ${set.done?C.accent+"66":C.border}`,borderRadius:8,padding:"8px",color:C.text,fontSize:16,textAlign:"center",outline:"none",fontFamily:F.display,width:"100%",boxSizing:"border-box"}} />
